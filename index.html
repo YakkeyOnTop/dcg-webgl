@@ -8,6 +8,10 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Crysments">
   <meta name="mobile-web-app-capable" content="yes">
+  <!-- PWA manifest（orientation: landscape）。リンクしないとホーム画面追加時も横向き固定が効かない -->
+  <link rel="manifest" href="manifest.json">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
   <title>Crysments</title>
   <style>
     * {
@@ -114,6 +118,18 @@
       max-width: 320px;
       margin-bottom: 20px;
     }
+    #rotate-landscape-btn {
+      display: none;
+      padding: 12px 24px;
+      font-size: 16px;
+      font-weight: bold;
+      border: none;
+      border-radius: 6px;
+      background: #b03a3a;
+      color: #ffe9a8;
+      cursor: pointer;
+      margin-bottom: 14px;
+    }
     #rotate-dismiss {
       padding: 10px 20px;
       font-size: 14px;
@@ -138,7 +154,7 @@
       cursor: pointer;
     }
   </style>
-<link rel="manifest" href="manifest.json"><link rel="apple-touch-icon" href="apple-touch-icon.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Crysments"><meta name="theme-color" content="#140a0f"></head>
+</head>
 <body>
   <div id="stage-wrapper">
     <canvas id="unity-canvas" tabindex="-1"></canvas>
@@ -160,6 +176,7 @@
       このカードゲームは横画面（ランドスケープ）専用です。<br>
       画面の回転ロックを解除して、スマホを横向きにしてください。
     </div>
+    <button id="rotate-landscape-btn" type="button">横画面にする</button>
     <button id="rotate-dismiss" type="button">このまま表示を続ける</button>
   </div>
 
@@ -173,6 +190,7 @@
       var loadingStatus = document.getElementById("loading-status");
       var rotateOverlay = document.getElementById("rotate-overlay");
       var rotateDismiss = document.getElementById("rotate-dismiss");
+      var rotateLandscapeBtn = document.getElementById("rotate-landscape-btn");
       var fullscreenBtn = document.getElementById("fullscreen-btn");
       var dismissedPortrait = false;
       var unityInstanceRef = null;
@@ -203,6 +221,68 @@
         dismissedPortrait = true;
         rotateOverlay.style.display = "none";
       });
+
+      // 全画面は canvas 単体ではなく body 全体で行う。
+      // Unity の SetFullscreen(1) は canvas 要素だけを全画面化するため、
+      // body 直下にあるログインHTMLフォーム・IME入力欄（DcgImeInput.jslib）が
+      // 全画面要素の外になり、ブラウザに描画されなくなってしまう。
+      function lockLandscape() {
+        // Android Chrome 等: 全画面中のみ有効。iOS Safari は orientation.lock 非対応（回転案内表示がフォールバック）
+        try {
+          if (screen.orientation && typeof screen.orientation.lock === "function") {
+            var p = screen.orientation.lock("landscape");
+            if (p && typeof p.catch === "function") p.catch(function () {});
+          }
+        } catch (e) {}
+      }
+
+      function enterFullscreenLandscape() {
+        var el = document.body;
+        var req = el.requestFullscreen || el.webkitRequestFullscreen;
+        if (!req) return false;
+        try {
+          var result = req.call(el);
+          if (result && typeof result.then === "function") {
+            result.then(lockLandscape).catch(function () {});
+          } else {
+            // webkit系は Promise を返さないため少し待ってからロックを試みる
+            setTimeout(lockLandscape, 300);
+          }
+          return true;
+        } catch (e) {
+          return false;
+        }
+      }
+
+      function toggleFullscreen() {
+        if (document.fullscreenElement || document.webkitFullscreenElement) {
+          var exit = document.exitFullscreen || document.webkitExitFullscreen;
+          if (exit) { try { exit.call(document); } catch (e) {} }
+          return;
+        }
+        if (!enterFullscreenLandscape() && unityInstanceRef &&
+            typeof unityInstanceRef.SetFullscreen === "function") {
+          // Fullscreen API が使えない環境向けの最終フォールバック
+          // （この場合 HTML フォームは全画面中に出ない）
+          unityInstanceRef.SetFullscreen(1);
+        }
+      }
+
+      document.addEventListener("fullscreenchange", function () {
+        var inFullscreen = !!(document.fullscreenElement || document.webkitFullscreenElement);
+        fullscreenBtn.textContent = inFullscreen ? "全画面解除" : "全画面";
+        if (inFullscreen && isTouchDevice) lockLandscape();
+        updateOrientationPrompt();
+      });
+
+      // 縦持ち案内からワンタップで全画面＋横向き固定（対応ブラウザのみボタンを出す）
+      if (isTouchDevice && (document.body.requestFullscreen || document.body.webkitRequestFullscreen) &&
+          screen.orientation && typeof screen.orientation.lock === "function") {
+        rotateLandscapeBtn.style.display = "block";
+        rotateLandscapeBtn.addEventListener("click", function () {
+          enterFullscreenLandscape();
+        });
+      }
 
       window.addEventListener("resize", updateOrientationPrompt);
       if (window.visualViewport) {
@@ -242,14 +322,14 @@
           unityInstanceRef = unityInstance;
           loadingOverlay.style.display = "none";
 
-          // Fullscreen API 対応ブラウザ（PC・Android等）のみ全画面ボタンを表示
+          // Fullscreen API 対応ブラウザ（PC・Android等）のみ全画面ボタンを表示。
+          // canvas 単体ではなく body 全体を全画面化し、ログイン/入力フォームも表示されるようにする。
+          // スマホでは全画面化と同時に横向き固定（orientation.lock）も試みる。
           if (!isTouchDevice || document.documentElement.requestFullscreen) {
             var isIOS = /iP(hone|ad|od)/.test(navigator.userAgent);
-            if (!isIOS && typeof unityInstance.SetFullscreen === "function") {
+            if (!isIOS) {
               fullscreenBtn.style.display = "block";
-              fullscreenBtn.addEventListener("click", function () {
-                unityInstance.SetFullscreen(1);
-              });
+              fullscreenBtn.addEventListener("click", toggleFullscreen);
             }
           }
         }).catch(function (message) {

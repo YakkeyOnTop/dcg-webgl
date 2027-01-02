@@ -146,6 +146,28 @@
       color: #f4ead2;
       cursor: pointer;
     }
+    #context-lost-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 35;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: rgba(10, 10, 16, 0.94);
+      padding: 28px;
+      text-align: center;
+    }
+    #context-lost-reload {
+      padding: 12px 24px;
+      font-size: 16px;
+      font-weight: bold;
+      border: none;
+      border-radius: 6px;
+      background: #b03a3a;
+      color: #ffe9a8;
+      cursor: pointer;
+    }
     #fullscreen-btn {
       position: fixed;
       right: calc(8px + env(safe-area-inset-right, 0px));
@@ -187,6 +209,12 @@
     <button id="rotate-dismiss" type="button">このまま表示を続ける</button>
   </div>
 
+  <div id="context-lost-overlay">
+    <div id="rotate-title">画面が止まりました</div>
+    <div id="rotate-desc">再読み込みすると復旧します。</div>
+    <button id="context-lost-reload" type="button">再読み込み</button>
+  </div>
+
   <button id="fullscreen-btn" type="button">全画面</button>
 
   <script>
@@ -209,8 +237,10 @@
       document.addEventListener("contextmenu", function (e) { e.preventDefault(); });
 
       function updateOrientationPrompt() {
-        var vw = window.visualViewport ? window.visualViewport.width : window.innerWidth;
-        var vh = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+        // canvas寸法と同じ判定を使う（古い向きの寸法で案内が消えたままにしない）
+        var size = viewportSize();
+        var vw = size.w;
+        var vh = size.h;
         var isPortrait = vh > vw;
         if (!isTouchDevice && vw > 820) {
           rotateOverlay.style.display = "none";
@@ -302,19 +332,37 @@
       var lastAppliedW = 0;
       var lastAppliedH = 0;
       function viewportSize() {
+        // 寸法は必ず単一ソースから採る。軸ごとに大きい方を混ぜると、
+        // 別アプリへ移動中に回転した場合に visualViewport=縦向き・
+        // inner=旧横向き（または逆）のまま戻り、「横向きの幅＋縦向きの
+        // 高さ」の正方形canvasになってステージ中心が画面外へ飛び、
+        // 真っ暗に見える（ver0.227で再発した経路）。
+        var candidates = [];
         var vv = window.visualViewport;
-        var w = vv ? vv.width : window.innerWidth;
-        var h = vv ? vv.height : window.innerHeight;
-        // visualViewport が inner より小さい間（ツールバー表示中など）は
-        // 大きい方を採る。小さい方で固定すると回転後に余白・黒帯が残る。
-        if (window.innerWidth > w) w = window.innerWidth;
-        if (window.innerHeight > h) h = window.innerHeight;
-        // 回転直後の過渡値（0や極端に小さい値）は採用しない
-        if (!w || !h || w < 50 || h < 50) {
-          w = window.innerWidth;
-          h = window.innerHeight;
+        if (vv && vv.width >= 50 && vv.height >= 50) {
+          candidates.push({ w: vv.width, h: vv.height });
         }
-        return { w: Math.round(w), h: Math.round(h) };
+        if (window.innerWidth >= 50 && window.innerHeight >= 50) {
+          candidates.push({ w: window.innerWidth, h: window.innerHeight });
+        }
+        if (!candidates.length) return { w: 0, h: 0 };
+        // 向きの判定は matchMedia を正とし、縦横が入れ替わったまま
+        // 固定されている候補は採用しない。どちらも合わなければ
+        // 入れ替えた値を採る（寸法自体は正しく向きだけ古いケース）。
+        var portrait = false;
+        try {
+          portrait = window.matchMedia("(orientation: portrait)").matches;
+        } catch (e) {
+          portrait = candidates[0].h > candidates[0].w;
+        }
+        for (var i = 0; i < candidates.length; i++) {
+          var c = candidates[i];
+          if (portrait ? c.h >= c.w : c.w >= c.h) {
+            return { w: Math.round(c.w), h: Math.round(c.h) };
+          }
+        }
+        var s = candidates[0];
+        return { w: Math.round(s.h), h: Math.round(s.w) };
       }
       function refreshCanvasSize(forceJiggle) {
         var size = viewportSize();
@@ -333,13 +381,17 @@
             canvas.style.width = Math.max(1, size.w - 1) + "px";
             canvas.style.height = size.h + "px";
             void canvas.offsetWidth;
+            var restored = false;
             var restore = function () {
+              if (restored) return;
+              restored = true;
               canvas.style.width = size.w + "px";
               canvas.style.height = size.h + "px";
               void canvas.offsetWidth;
             };
+            // rAF は非表示中に止まるため、タイマーでも必ず戻す
             if (window.requestAnimationFrame) window.requestAnimationFrame(restore);
-            else setTimeout(restore, 16);
+            setTimeout(restore, 100);
           } else {
             canvas.style.width = size.w + "px";
             canvas.style.height = size.h + "px";
@@ -379,16 +431,55 @@
       window.addEventListener("focus", scheduleForceRefresh);
       document.addEventListener("fullscreenchange", scheduleForceRefresh);
       document.addEventListener("webkitfullscreenchange", scheduleForceRefresh);
-      // WebGLコンテキスト喪失時（回転・メモリ圧迫等）に復旧可能にしておく。
-      // preventDefault しないと contextrestored が発火せず真っ黒のままになる。
+      // WebGLコンテキスト喪失時（別アプリ移動・回転・メモリ圧迫等）に
+      // 復旧可能にしておく。preventDefault しないと contextrestored が
+      // 発火せず真っ黒のままになる。復旧しない場合は真っ黒のまま
+      // 放置せず、再読み込み案内を出す。
+      var contextLostOverlay = document.getElementById("context-lost-overlay");
+      function showContextLost() {
+        if (contextLostOverlay) contextLostOverlay.style.display = "flex";
+      }
+      function hideContextLost() {
+        if (contextLostOverlay) contextLostOverlay.style.display = "none";
+      }
+      var contextReloadBtn = document.getElementById("context-lost-reload");
+      if (contextReloadBtn) {
+        contextReloadBtn.addEventListener("click", function () {
+          window.location.reload();
+        });
+      }
       canvas.addEventListener("webglcontextlost", function (e) {
         e.preventDefault();
+        // すぐ復旧するケースもあるため少し待ってから案内を出す
+        setTimeout(function () {
+          if (!document.hidden) showContextLost();
+        }, 1500);
       }, false);
       canvas.addEventListener("webglcontextrestored", function () {
+        hideContextLost();
         lastAppliedW = 0;
         lastAppliedH = 0;
-        scheduleRefresh();
+        scheduleForceRefresh();
       }, false);
+      // 監視タイマー: 別アプリ中に回転すると resize/orientationchange が
+      // 届かないまま寸法だけ後から変わることがある。表示中は1秒ごとに
+      // 実寸と適用済み寸法・コンテキスト状態を照合して追従する。
+      setInterval(function () {
+        if (document.hidden) return;
+        var size = viewportSize();
+        if (size.w > 0 && (size.w !== lastAppliedW || size.h !== lastAppliedH)) {
+          scheduleForceRefresh();
+        } else {
+          updateOrientationPrompt();
+        }
+        if (unityInstanceRef) {
+          try {
+            var gl = canvas.getContext("webgl2");
+            if (gl && gl.isContextLost()) showContextLost();
+            else hideContextLost();
+          } catch (e) {}
+        }
+      }, 1000);
       scheduleRefresh();
 
       // iOS Safari でのダブルタップ拡大・ピンチ拡大を抑止

@@ -284,13 +284,23 @@
         });
       }
 
-      window.addEventListener("resize", updateOrientationPrompt);
-      if (window.visualViewport) {
-        window.visualViewport.addEventListener("resize", updateOrientationPrompt);
+      // 回転直後は canvas のCSSサイズと描画バッファがずれて真っ黒になることがあるため、
+      // サイズを再適用して Unity 側のリサイズ検知（matchWebGLToCanvasSize）を確実に起こす。
+      function refreshCanvasSize() {
+        canvas.style.width = "100%";
+        canvas.style.height = "100%";
+        updateOrientationPrompt();
       }
-      window.addEventListener("orientationchange", function () {
-        setTimeout(updateOrientationPrompt, 150);
-      });
+      function scheduleRefresh() {
+        refreshCanvasSize();
+        setTimeout(refreshCanvasSize, 150);
+        setTimeout(refreshCanvasSize, 500);
+      }
+      window.addEventListener("resize", scheduleRefresh);
+      if (window.visualViewport) {
+        window.visualViewport.addEventListener("resize", scheduleRefresh);
+      }
+      window.addEventListener("orientationchange", scheduleRefresh);
       updateOrientationPrompt();
 
       // iOS Safari でのダブルタップ拡大・ピンチ拡大を抑止

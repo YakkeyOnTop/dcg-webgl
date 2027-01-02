@@ -39,6 +39,8 @@
       top: 0;
       width: 100%;
       height: 100%;
+      width: 100dvw;
+      height: 100dvh;
       /* セーフエリアは Unity 側 (MobileLayoutAdapter) で処理する。
          ここで padding を付けると flex の最小サイズ制約で canvas が
          回転前の寸法から縮まなくなり、画面外へはみ出して真っ黒になる。 */
@@ -303,6 +305,10 @@
         var vv = window.visualViewport;
         var w = vv ? vv.width : window.innerWidth;
         var h = vv ? vv.height : window.innerHeight;
+        // visualViewport が inner より小さい間（ツールバー表示中など）は
+        // 大きい方を採る。小さい方で固定すると回転後に余白・黒帯が残る。
+        if (window.innerWidth > w) w = window.innerWidth;
+        if (window.innerHeight > h) h = window.innerHeight;
         // 回転直後の過渡値（0や極端に小さい値）は採用しない
         if (!w || !h || w < 50 || h < 50) {
           w = window.innerWidth;
@@ -310,46 +316,69 @@
         }
         return { w: Math.round(w), h: Math.round(h) };
       }
-      function refreshCanvasSize() {
+      function refreshCanvasSize(forceJiggle) {
         var size = viewportSize();
         if (size.w > 0 && size.h > 0 &&
-            (size.w !== lastAppliedW || size.h !== lastAppliedH)) {
+            (forceJiggle || size.w !== lastAppliedW || size.h !== lastAppliedH)) {
           lastAppliedW = size.w;
           lastAppliedH = size.h;
+          stageWrapper.style.left = "0px";
+          stageWrapper.style.top = "0px";
           stageWrapper.style.width = size.w + "px";
           stageWrapper.style.height = size.h + "px";
-          canvas.style.width = size.w + "px";
-          canvas.style.height = size.h + "px";
-          // レイアウトを確定させて Unity 側のリサイズ検知を確実に起こす
-          void canvas.offsetWidth;
+          if (forceJiggle) {
+            // 回転後はCSSサイズが同じ値でも描画バッファが旧向きのまま残り
+            // 真っ黒になることがある。1pxだけ変えて戻し、Unity側に
+            // リサイズ＋再描画を確実に起こさせる。
+            canvas.style.width = Math.max(1, size.w - 1) + "px";
+            canvas.style.height = size.h + "px";
+            void canvas.offsetWidth;
+            var restore = function () {
+              canvas.style.width = size.w + "px";
+              canvas.style.height = size.h + "px";
+              void canvas.offsetWidth;
+            };
+            if (window.requestAnimationFrame) window.requestAnimationFrame(restore);
+            else setTimeout(restore, 16);
+          } else {
+            canvas.style.width = size.w + "px";
+            canvas.style.height = size.h + "px";
+            void canvas.offsetWidth;
+          }
+          try { window.scrollTo(0, 0); } catch (e) {}
         }
         updateOrientationPrompt();
       }
       var refreshTimers = [];
-      function scheduleRefresh() {
-        refreshCanvasSize();
+      function scheduleRefresh(forceJiggle) {
+        refreshCanvasSize(forceJiggle);
         if (window.requestAnimationFrame) {
-          window.requestAnimationFrame(refreshCanvasSize);
+          window.requestAnimationFrame(function () { refreshCanvasSize(forceJiggle); });
         }
         // iOS は回転アニメーション中〜直後に寸法が段階的に変わるため長めに追従
-        var delays = [50, 150, 300, 600, 1000, 1600];
+        var delays = [50, 150, 300, 600, 1000, 1600, 2500, 4000];
         for (var i = 0; i < refreshTimers.length; i++) clearTimeout(refreshTimers[i]);
         refreshTimers = delays.map(function (d) {
-          return setTimeout(refreshCanvasSize, d);
+          return setTimeout(function () { refreshCanvasSize(forceJiggle); }, d);
         });
       }
+      function scheduleForceRefresh() { scheduleRefresh(true); }
       window.addEventListener("resize", scheduleRefresh);
       if (window.visualViewport) {
         window.visualViewport.addEventListener("resize", scheduleRefresh);
         window.visualViewport.addEventListener("scroll", scheduleRefresh);
       }
-      window.addEventListener("orientationchange", scheduleRefresh);
-      window.addEventListener("pageshow", scheduleRefresh);
+      window.addEventListener("orientationchange", scheduleForceRefresh);
+      window.addEventListener("pageshow", scheduleForceRefresh);
       document.addEventListener("visibilitychange", function () {
-        if (!document.hidden) scheduleRefresh();
+        // 別タブから戻った時も消えることがある（描画バッファ破棄・
+        // コンテキスト喪失後にUnityが再描画しない）。回転時と同じく
+        // 1pxジグルでリサイズ＋再描画を強制する。
+        if (!document.hidden) scheduleForceRefresh();
       });
-      document.addEventListener("fullscreenchange", scheduleRefresh);
-      document.addEventListener("webkitfullscreenchange", scheduleRefresh);
+      window.addEventListener("focus", scheduleForceRefresh);
+      document.addEventListener("fullscreenchange", scheduleForceRefresh);
+      document.addEventListener("webkitfullscreenchange", scheduleForceRefresh);
       // WebGLコンテキスト喪失時（回転・メモリ圧迫等）に復旧可能にしておく。
       // preventDefault しないと contextrestored が発火せず真っ黒のままになる。
       canvas.addEventListener("webglcontextlost", function (e) {
